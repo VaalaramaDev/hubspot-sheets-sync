@@ -1,0 +1,19 @@
+import logging
+
+from fastapi import FastAPI
+
+from app.webhook import router as webhook_router
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+app = FastAPI(title="HubSpot  Google Sheets Sync")
+app.include_router(webhook_router)
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}

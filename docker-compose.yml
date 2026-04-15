@@ -1,0 +1,11 @@
+services:
+  hubspot-sync:
+    build: .
+    container_name: hubspot-sheets-sync
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./credentials:/app/credentials:ro
