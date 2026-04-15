@@ -1,153 +1,134 @@
-# HubSpot Sheets Sync
+# HubSpot → Google Sheets Sync
 
-![Python](https://img.shields.io/badge/Python-3.11-blue)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.111-009688)
-![Google%20Sheets](https://img.shields.io/badge/Google%20Sheets-gspread-34A853)
-![HubSpot](https://img.shields.io/badge/HubSpot-Webhook%20Sync-ff7a59)
-![Docker](https://img.shields.io/badge/Docker-Ready-2496ED)
+A FastAPI webhook service that listens to HubSpot contact events and mirrors them into a Google Sheet in real time. Supports full CRUD — contact creation, property updates, and deletion — with HMAC-SHA256 signature validation and a built-in simulation script for local testing.
 
-Portfolio-ready webhook service that listens to HubSpot contact events and mirrors them into a Google Sheet using a Google service account.
+![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.111.0-009688?logo=fastapi&logoColor=white)
+![Google Sheets](https://img.shields.io/badge/Google%20Sheets-gspread-34A853?logo=googlesheets&logoColor=white)
+![HubSpot](https://img.shields.io/badge/HubSpot-Webhook-ff7a59?logo=hubspot&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+
+---
 
 ## Features
 
-- Receives HubSpot contact webhooks through FastAPI.
-- Validates webhook signatures with HMAC-SHA256 when a client secret is configured.
-- Fetches the latest contact data from HubSpot before writing to Google Sheets.
-- Supports create, update, and delete flows for contacts.
-- Runs locally with Python or in containers with Docker Compose.
-- Includes a webhook simulation script for local testing.
+- Accepts HubSpot contact webhooks via `POST /webhook/hubspot`
+- HMAC-SHA256 signature validation (optional, enabled when `HUBSPOT_CLIENT_SECRET` is set)
+- Fetches full contact data from HubSpot API before writing to Sheets
+- **Create** — appends a new row on `contact.creation`
+- **Update** — updates existing row on `contact.propertyChange` (upserts if not found)
+- **Delete** — removes row on `contact.deletion`
+- Header row auto-created on first Sheets operation
+- Mock mode for local testing without a real HubSpot account (`test_*` tokens)
+- Simulation script to fire all three event types with correct HMAC signatures
+- `/health` endpoint for uptime monitoring
+- Swagger UI at `/docs`
+- Docker Compose deployment with read-only credentials volume mount
+
+---
 
 ## Architecture
 
-```text
-HubSpot Webhook
-      |
-      v
-/webhook/hubspot  ->  signature validation
-      |
-      v
-HubSpot API lookup  ->  normalize to ContactData
-      |
-      v
-Google Sheets (append / update / delete)
 ```
+HubSpot (or simulate.py)
+  └─ POST /webhook/hubspot
+       └─ HMAC-SHA256 signature validation
+            └─ Parse List[HubSpotEvent]
+                 └─ Route by subscriptionType
+                      ├─ contact.creation
+                      │    └─ fetch_contact() → HubSpot API
+                      │         └─ append_contact() → Google Sheets
+                      ├─ contact.propertyChange
+                      │    └─ fetch_contact() → HubSpot API
+                      │         └─ update_contact() → Google Sheets (upsert)
+                      └─ contact.deletion
+                           └─ delete_contact() → Google Sheets
+```
+
+### Module structure
+
+```
+hubspot-sheets-sync/
+├── app/
+│   ├── main.py       # FastAPI app, /health endpoint
+│   ├── webhook.py    # POST /webhook/hubspot handler
+│   ├── hubspot.py    # HMAC validation, HubSpot API client
+│   ├── sheets.py     # Google Sheets CRUD via gspread
+│   ├── models.py     # Pydantic models: HubSpotEvent, ContactData
+│   └── settings.py   # pydantic-settings, loads from .env
+├── credentials/
+│   └── service_account.json   # gitignored, mounted read-only
+├── scripts/
+│   └── simulate.py   # Local webhook simulator with HMAC signing
+├── Dockerfile
+├── docker-compose.yml
+└── .env.example
+```
+
+---
 
 ## Tech Stack
 
-- Python 3.11
-- FastAPI
-- gspread
-- google-auth
-- httpx
-- Docker / Docker Compose
+- **Python 3.11** — runtime
+- **FastAPI 0.111** — async webhook receiver
+- **gspread 6.1.2** — Google Sheets read/write via service account
+- **google-auth 2.29** — service account authentication
+- **httpx 0.27** — async HubSpot API client
+- **pydantic-settings 2.2** — typed settings from environment
+- **Docker + Compose** — containerized deployment
+
+---
 
 ## Google Sheets Structure
 
-| Column | Description |
-| --- | --- |
-| `contact_id` | HubSpot contact ID |
-| `first_name` | Contact first name |
-| `last_name` | Contact last name |
-| `email` | Email address |
-| `phone` | Phone number |
-| `company` | Company name |
-| `status` | Active or deleted state marker |
-| `updated_at` | UTC timestamp of last sync |
+| Column       | Description                    |
+| ------------ | ------------------------------ |
+| `contact_id` | HubSpot contact object ID      |
+| `first_name` | First name                     |
+| `last_name`  | Last name                      |
+| `email`      | Email address                  |
+| `phone`      | Phone number                   |
+| `company`    | Company name                   |
+| `status`     | `active` or custom status      |
+| `updated_at` | UTC ISO timestamp of last sync |
 
-The app ensures the header row exists automatically on startup of any Sheets operation.
+Header row is created automatically if the sheet is empty.
+
+---
 
 ## Webhook Events
 
-| Event | Behavior |
-| --- | --- |
-| `contact.creation` | Fetches contact from HubSpot and appends a new row |
-| `contact.propertyChange` | Fetches contact from HubSpot and updates the row, or appends if missing |
-| `contact.deletion` | Deletes the matching row from the sheet if present |
+| HubSpot Event            | Sheets Action                           |
+| ------------------------ | --------------------------------------- |
+| `contact.creation`       | Append new row                          |
+| `contact.propertyChange` | Update existing row (upsert if missing) |
+| `contact.deletion`       | Delete row by `contact_id`              |
 
-## Quick Start
+---
 
-1. Create and activate a Python 3.11 virtual environment.
-2. Install dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-3. Copy the environment template:
+## Quick Start (local)
 
 ```bash
+git clone https://github.com/VaalaramaDev/hubspot-sheets-sync
+cd hubspot-sheets-sync
+
 cp .env.example .env
-```
+# Fill in all values (see Environment Variables)
 
-4. Put your Google service account JSON file in `credentials/service_account.json`.
-5. Fill `.env` with your HubSpot token, optional webhook secret, Google Sheet ID, and credentials path.
-6. Run the API:
+# Place your service account JSON
+cp /path/to/downloaded-key.json credentials/service_account.json
 
-```bash
+pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
-7. Check health:
+Check health:
 
 ```bash
 curl http://localhost:8000/health
 ```
 
-## Deployment on VPS
-
-1. Install Docker and Docker Compose on the server.
-2. Clone or copy this project to the VPS.
-3. Create `.env` from `.env.example`.
-4. Upload your service account JSON into `credentials/`.
-5. Start the container:
-
-```bash
-docker compose up -d --build
-```
-
-6. Expose port `8000` directly or place Nginx/Caddy in front of it with HTTPS.
-7. Point the HubSpot webhook subscription URL to `https://your-domain/webhook/hubspot`.
-
-## Google Service Account Setup
-
-1. Open Google Cloud Console and create a new project, or reuse an existing one.
-2. Enable the Google Sheets API and Google Drive API for that project.
-3. Create a service account under `IAM & Admin`.
-4. Generate a JSON key for the service account.
-5. Save the JSON file as `credentials/service_account.json`.
-6. Open your target Google Sheet in the browser.
-7. Share the sheet with the service account email from the JSON file.
-8. Copy the spreadsheet ID from the sheet URL and place it in `GOOGLE_SHEET_ID`.
-
-## HubSpot Webhook Setup
-
-1. In HubSpot, create or use a private app with CRM scopes that allow reading contacts.
-2. Copy the private app access token into `HUBSPOT_ACCESS_TOKEN`.
-3. In HubSpot developer settings, create a webhook subscription.
-4. Set the target URL to your public endpoint:
-
-```text
-https://your-domain/webhook/hubspot
-```
-
-5. Subscribe to:
-   - `contact.creation`
-   - `contact.propertyChange`
-   - `contact.deletion`
-6. If you use signature verification, set `HUBSPOT_CLIENT_SECRET` to the same secret used by HubSpot.
-7. Trigger a test contact change in HubSpot and verify the row appears in Google Sheets.
-
-## Simulating Events Locally
-
-Use the helper script to send webhook payloads to your local API.
-
-Run all scenarios:
-
-```bash
-python scripts/simulate.py
-```
-
-Run a single scenario:
+Simulate events:
 
 ```bash
 python scripts/simulate.py --event creation
@@ -155,27 +136,132 @@ python scripts/simulate.py --event update
 python scripts/simulate.py --event deletion
 ```
 
-Run against a custom base URL:
+---
+
+## Deployment on VPS
 
 ```bash
-python scripts/simulate.py --url http://127.0.0.1:8000 --event creation
+ssh user@YOUR_VPS_IP
+
+cd ~/projects
+git clone https://github.com/VaalaramaDev/hubspot-sheets-sync
+cd hubspot-sheets-sync
+
+cp .env.example .env
+nano .env   # fill in all values
+
+# Upload service account credentials
+# Run this locally:
+scp credentials/service_account.json user@YOUR_VPS_IP:~/projects/hubspot-sheets-sync/credentials/
+
+docker compose up -d --build
+docker compose logs -f hubspot-sync
 ```
+
+Point your HubSpot webhook subscription to:
+
+```
+http://YOUR_VPS_IP:8000/webhook/hubspot
+```
+
+Update after code changes:
+
+```bash
+git pull && docker compose up -d --build
+```
+
+---
+
+## Google Service Account Setup
+
+1. Open [Google Cloud Console](https://console.cloud.google.com) → create or select a project
+2. **APIs & Services → Library** → enable **Google Sheets API**
+3. **APIs & Services → Library** → enable **Google Drive API**
+4. **APIs & Services → Credentials → Create Credentials → Service Account**
+   - Name: `hubspot-sheets-sync`, Role: **Editor**
+5. Click the service account → **Keys → Add Key → Create new key → JSON**
+6. Save the downloaded file as `credentials/service_account.json`
+7. Create a new Google Sheet at [sheets.google.com](https://sheets.google.com)
+8. Share the sheet with the `client_email` from `service_account.json` → role **Editor**
+9. Copy the Sheet ID from the URL and set it as `GOOGLE_SHEET_ID`
+
+---
+
+## HubSpot Webhook Setup
+
+1. In HubSpot → **Settings → Integrations → Private Apps** → create a private app
+2. Add CRM scope: `crm.objects.contacts.read`
+3. Copy the **Access Token** → set as `HUBSPOT_ACCESS_TOKEN`
+4. Go to **Settings → Integrations → Webhooks**
+5. Set target URL: `https://your-domain/webhook/hubspot`
+6. Subscribe to:
+   - `contact.creation`
+   - `contact.propertyChange`
+   - `contact.deletion`
+7. Copy the **Client Secret** → set as `HUBSPOT_CLIENT_SECRET`
+
+---
+
+## Simulating Events Locally
+
+The `scripts/simulate.py` script sends properly signed webhook payloads to your API. It reads `HUBSPOT_CLIENT_SECRET` from `.env` and computes the correct HMAC-SHA256 signature automatically.
+
+```bash
+# Single event
+python scripts/simulate.py --event creation
+python scripts/simulate.py --event update
+python scripts/simulate.py --event deletion
+
+# All three events in sequence
+python scripts/simulate.py
+
+# Against VPS
+python scripts/simulate.py --url http://178.104.202.207:8000 --event creation
+```
+
+**Mock mode:** when `HUBSPOT_ACCESS_TOKEN` starts with `test`, the service skips the HubSpot API call and uses synthetic contact data — useful for local development without a HubSpot account.
+
+---
 
 ## Environment Variables
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `HUBSPOT_CLIENT_SECRET` | No | Shared secret for webhook signature validation |
-| `HUBSPOT_ACCESS_TOKEN` | Yes | HubSpot private app access token |
-| `GOOGLE_SHEET_ID` | Yes | Target Google Sheet ID |
-| `GOOGLE_CREDENTIALS_FILE` | Yes | Path to Google service account JSON file |
+| Variable                  | Required | Description                               |
+| ------------------------- | -------- | ----------------------------------------- |
+| `HUBSPOT_ACCESS_TOKEN`    | Yes      | HubSpot private app access token          |
+| `HUBSPOT_CLIENT_SECRET`   | No       | Webhook client secret for HMAC validation |
+| `GOOGLE_SHEET_ID`         | Yes      | Target Google Sheet ID (from URL)         |
+| `GOOGLE_CREDENTIALS_FILE` | Yes      | Path to service account JSON file         |
+
+---
+
+## API Endpoints
+
+| Method | Path               | Description                              |
+| ------ | ------------------ | ---------------------------------------- |
+| `POST` | `/webhook/hubspot` | Receive HubSpot contact events           |
+| `GET`  | `/health`          | Healthcheck — returns `{"status": "ok"}` |
+| `GET`  | `/docs`            | Swagger UI                               |
+
+---
 
 ## Useful Commands
 
 ```bash
+# Start locally
 uvicorn app.main:app --reload
-python scripts/simulate.py
-python scripts/simulate.py --event update
-docker compose up --build
-docker compose logs -f
+
+# Start with Docker
+docker compose up -d --build
+
+# View logs
+docker compose logs -f hubspot-sync
+
+# Stop
+docker compose down
+
+# Update
+git pull && docker compose up -d --build
+
+# Upload credentials to VPS
+scp credentials/service_account.json user@VPS_IP:~/projects/hubspot-sheets-sync/credentials/
 ```
